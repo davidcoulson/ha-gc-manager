@@ -8,6 +8,7 @@ import importlib
 import sys
 import threading
 from datetime import timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -21,6 +22,7 @@ from homeassistant.config_entries import (
 )
 from homeassistant.core import CoreState
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import issue_registry as ir
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.gc_manager import (
@@ -1215,3 +1217,122 @@ async def test_failed_platform_cleanup_in_the_rollback_keeps_the_new_code(
 
     with pytest.raises(HomeAssistantError, match="last rollback left"):
         await _call(hass)
+
+
+async def test_an_entry_removed_during_the_reload_is_skipped(
+    hass, loaded_entry, keep_code
+):
+    other = MockConfigEntry(domain=DOMAIN, title="Second", entry_id="second_entry_id")
+    other.add_to_hass(hass)
+    real_setup = hass.config_entries.async_setup
+
+    async def setup(entry_id, *args, **kwargs):
+        if (
+            entry_id == loaded_entry.entry_id
+        ):  # first to be set up: the other goes away meanwhile
+            await hass.config_entries.async_remove(other.entry_id)
+        return await real_setup(entry_id, *args, **kwargs)
+
+    with patch.object(hass.config_entries, "async_setup", setup):
+        await _call(hass)
+
+    assert hass.config_entries.async_get_entry(other.entry_id) is None
+    assert loaded_entry.state is ConfigEntryState.LOADED
+
+
+async def test_a_setup_that_raises_after_the_swap_puts_the_previous_code_back(
+    hass, loaded_entry, keep_code
+):
+    old = sys.modules[PKG]
+    real_setup = hass.config_entries.async_setup
+    raised = []
+
+    async def setup(entry_id, *args, **kwargs):
+        if not raised:  # the new code's setup call
+            raised.append(True)
+            raise OperationNotAllowed("state changed")
+        return await real_setup(entry_id, *args, **kwargs)
+
+    with (
+        patch.object(hass.config_entries, "async_setup", setup),
+        pytest.raises(HomeAssistantError, match="previous code is running again"),
+    ):
+        await _call(hass)
+
+    assert sys.modules[PKG] is old
+    assert loaded_entry.state is ConfigEntryState.LOADED
+
+
+# The Marketplace's "Restart required" repair.
+
+
+def _repair(hass, version: str, issue_domain: str = DOMAIN) -> str:
+    issue_id = f"restart_required_{issue_domain}/{version}"
+    ir.async_create_issue(
+        hass,
+        "marketplace",
+        issue_id,
+        is_fixable=True,
+        issue_domain=issue_domain,
+        severity=ir.IssueSeverity.WARNING,
+        translation_key="restart_required",
+    )
+    return issue_id
+
+
+def _repairs(hass) -> set[str]:
+    return {i for (d, i) in ir.async_get(hass).issues if d == "marketplace"}
+
+
+async def test_an_update_with_no_python_change_clears_its_repair(hass, loaded_entry):
+    other = _repair(hass, "9.9.9", issue_domain="someone_else")
+    issue = _repair(hass, "9.9.9")
+    await hass.async_block_till_done()
+    assert _repairs(hass) == {other}  # another integration's repair is left alone
+    assert issue not in _repairs(hass)
+
+
+async def test_a_repair_for_changed_code_waits(hass, loaded_entry):
+    with patch.object(sys.modules[PKG], "_RUNNING_CODE", "changed"):
+        issue = _repair(hass, "9.9.9")
+        await hass.async_block_till_done()
+    assert issue in _repairs(hass)
+
+
+async def test_a_repair_is_left_when_the_code_cannot_be_hashed(hass, loaded_entry):
+    with patch.object(sys.modules[PKG], "_RUNNING_CODE", None):
+        issue = _repair(hass, "9.9.9")
+        await hass.async_block_till_done()
+    assert issue in _repairs(hass)
+
+
+def test_code_signature_is_none_when_a_file_cannot_be_read():
+    with patch.object(Path, "read_bytes", side_effect=OSError):
+        assert sys.modules[PKG]._code_signature() is None
+
+
+async def test_one_listener_and_it_goes_with_the_last_entry(hass, loaded_entry):
+    data = hass.data[f"{DOMAIN}_hot_reload"]
+    assert "unsub" in data
+    other = MockConfigEntry(domain=DOMAIN, title="Second", entry_id="second_entry_id")
+    sys.modules[PKG]._unload_entry_done(hass, other)  # the loaded entry is still there
+    assert "unsub" in data
+    assert await hass.config_entries.async_unload(loaded_entry.entry_id)
+    await hass.async_block_till_done()
+    assert "unsub" not in data
+
+
+async def test_a_second_entry_setup_keeps_the_one_listener(hass, loaded_entry):
+    data = hass.data[f"{DOMAIN}_hot_reload"]
+    unsub = data["unsub"]
+    await sys.modules[PKG]._async_setup_entry_done(hass)
+    assert data["unsub"] is unsub
+
+
+async def test_a_failed_unload_keeps_listening(hass, loaded_entry):
+    async def refuse(*_args):
+        return False
+
+    with patch.object(hass.config_entries, "async_unload_platforms", refuse):
+        assert not await sys.modules[PKG].async_unload_entry(hass, loaded_entry)
+    assert "unsub" in hass.data[f"{DOMAIN}_hot_reload"]
