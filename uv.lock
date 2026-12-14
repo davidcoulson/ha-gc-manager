@@ -1195,7 +1195,7 @@ wheels = [
 
 [[package]]
 name = "ha-gc-manager"
-version = "0.0.5"
+version = "0.0.5-djc.1"
 source = { virtual = "." }
 
 [package.dev-dependencies]

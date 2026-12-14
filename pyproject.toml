@@ -1,6 +1,6 @@
 [project]
 name = "ha-gc-manager"
-version = "0.0.5" # x-release-please-version
+version = "0.0.5-djc.1" # x-release-please-version
 requires-python = ">=3.14.5"
 dependencies = []
 
