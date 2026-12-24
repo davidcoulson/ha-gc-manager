@@ -1006,6 +1006,48 @@ def _fail_import_after_flow(*_args) -> None:
     raise ImportError("boom")
 
 
+async def test_reload_code_refreshes_the_integration_record(
+    hass, loaded_entry, keep_code
+):
+    """reload_code swaps Home Assistant's cached Integration and drops cached translations."""
+    from homeassistant.loader import DATA_INTEGRATIONS
+
+    old = hass.data[DATA_INTEGRATIONS][DOMAIN]
+    with patch(f"{PKG}.async_invalidate_translations") as invalidate:
+        await _call(hass)
+    assert hass.data[DATA_INTEGRATIONS][DOMAIN] is not old
+    invalidate.assert_called_once_with(hass, {DOMAIN})
+
+
+async def test_reload_code_refuses_when_home_assistant_rejects_the_files(
+    hass, loaded_entry, keep_code
+):
+    from homeassistant.loader import DATA_INTEGRATIONS
+
+    old = hass.data[DATA_INTEGRATIONS][DOMAIN]
+    with (
+        patch(f"{PKG}.async_get_custom_components", AsyncMock(return_value={})),
+        pytest.raises(HomeAssistantError, match="does not accept the files"),
+    ):
+        await _call(hass)
+    assert hass.data[DATA_INTEGRATIONS][DOMAIN] is old
+    assert loaded_entry.state is ConfigEntryState.LOADED
+
+
+async def test_reload_code_rollback_restores_the_integration_record(
+    hass, loaded_entry, keep_code
+):
+    from homeassistant.loader import DATA_INTEGRATIONS
+
+    old = hass.data[DATA_INTEGRATIONS][DOMAIN]
+    with (
+        patch(f"{PKG}._import_code", _fail_import_after_flow),
+        pytest.raises(HomeAssistantError, match="previous code is running"),
+    ):
+        await _call(hass)
+    assert hass.data[DATA_INTEGRATIONS][DOMAIN] is old
+
+
 async def test_reload_code_fires_an_event_with_both_versions(
     hass, loaded_entry, keep_code
 ):

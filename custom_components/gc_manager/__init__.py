@@ -39,7 +39,30 @@ from homeassistant.helpers.event import (
 )
 from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.helpers.start import async_at_started
-from homeassistant.loader import BASE_PRELOAD_PLATFORMS
+from homeassistant.loader import (
+    BASE_PRELOAD_PLATFORMS,
+    DATA_CUSTOM_COMPONENTS,
+    DATA_INTEGRATIONS,
+    async_get_custom_components,
+)
+
+try:
+    from homeassistant.helpers.translation import async_invalidate_translations
+except ImportError:  # Home Assistant before 2026.11
+    from homeassistant.helpers.translation import _async_get_translations_cache
+
+    def async_invalidate_translations(
+        hass: HomeAssistant, integrations: set[str]
+    ) -> None:
+        """Forget the names read from translations, so the next use reads the files again."""
+        data = _async_get_translations_cache(hass).cache_data
+        for loaded in data.loaded.values():
+            loaded.difference_update(integrations)
+        for categories in data.cache.values():
+            for components in categories.values():
+                for domain in integrations:
+                    components.pop(domain, None)
+
 
 from .const import (
     CONF_DAILY_MAINTENANCE,
@@ -688,6 +711,13 @@ def _register_reload_code(hass: HomeAssistant) -> None:
             raise HomeAssistantError(
                 f"{DOMAIN} was not reloaded: {problem}. The running code is unchanged"
             )
+        hass.data.pop(DATA_CUSTOM_COMPONENTS, None)  # so the next line scans the folder again
+        integration = (await async_get_custom_components(hass)).get(DOMAIN)
+        if integration is None:
+            raise HomeAssistantError(
+                f"{DOMAIN} was not reloaded: Home Assistant does not accept the files on disk; "
+                "see the log. The running code is unchanged"
+            )
         # Disabled and ignored entries are never set up, so they are not ours to reload.
         entries = hass.config_entries.async_entries(
             DOMAIN, include_ignore=False, include_disabled=False
@@ -728,6 +758,12 @@ def _register_reload_code(hass: HomeAssistant) -> None:
             hass
         )  # in case async_unload_entry does not call _unload_entry_done
         previous = _forget_code(hass, __name__, DOMAIN)
+        # Home Assistant's record lists the files as they were at startup and caches entity
+        # names: replaced in one step (others look it up meanwhile); a rollback restores it.
+        records = hass.data[DATA_INTEGRATIONS]
+        previous.append((records, DOMAIN, records[DOMAIN]))
+        records[DOMAIN] = integration
+        async_invalidate_translations(hass, {DOMAIN})
         # Importing config_flow registers the new flow class; a rollback puts this one back.
         old_flow = config_entries.HANDLERS.get(DOMAIN)
         try:
