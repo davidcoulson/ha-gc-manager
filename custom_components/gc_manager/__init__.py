@@ -47,7 +47,7 @@ from homeassistant.loader import (
 )
 
 try:
-    from homeassistant.helpers.translation import async_invalidate_translations
+    from homeassistant.helpers.translation import async_invalidate_translations  # type: ignore[attr-defined,unused-ignore]
 except ImportError:  # Home Assistant before 2026.11
     from homeassistant.helpers.translation import _async_get_translations_cache
 
@@ -711,7 +711,8 @@ def _register_reload_code(hass: HomeAssistant) -> None:
             raise HomeAssistantError(
                 f"{DOMAIN} was not reloaded: {problem}. The running code is unchanged"
             )
-        hass.data.pop(DATA_CUSTOM_COMPONENTS, None)  # so the next line scans the folder again
+        # so the next line scans the folder again
+        hass.data.pop(DATA_CUSTOM_COMPONENTS, None)
         integration = (await async_get_custom_components(hass)).get(DOMAIN)
         if integration is None:
             raise HomeAssistantError(
